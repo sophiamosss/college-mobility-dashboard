@@ -1,0 +1,6 @@
+# Quarto build files
+.quarto/
+project_files/
+# Unrelated class lab materials
+Lab09-2/
+.DS_Store

@@ -1,0 +1,634 @@
+---
+title: "Students' Family Income and How It Influences Their Future Income and Economic Mobility"
+
+format: 
+    dashboard:
+        embed-resources: true
+        # Redraw plotly charts when their page tab opens, so legends and
+        # labels aren't cut off (charts on hidden tabs mis-measure text)
+        include-after-body:
+            text: |
+                <script>
+                // Plotly measures text while the dashboard is still hidden and
+                // caches the wrong sizes. Changing the font list once makes it
+                // re-measure text when the chart is actually visible.
+                function fixPlots(root) {
+                  if (!window.Plotly || !root) return;
+                  root.querySelectorAll(".js-plotly-plot").forEach(function (el) {
+                    if (el.offsetWidth === 0 || el.dataset.textFixed) return;
+                    el.dataset.textFixed = "1";
+                    Plotly.relayout(el, {"font.family":
+                      '"Open Sans", verdana, arial, sans-serif, system-ui'});
+                  });
+                }
+                window.addEventListener("load", function () {
+                  setTimeout(function () { fixPlots(document); }, 300);
+                });
+                document.addEventListener("shown.bs.tab", function (e) {
+                  // page tabs use data-bs-target, card tabs use href
+                  var sel = e.target.getAttribute("data-bs-target") ||
+                            e.target.getAttribute("href");
+                  setTimeout(function () { fixPlots(document.querySelector(sel)); }, 50);
+                });
+                </script>
+jupyter: python3
+execute:
+    daemon: false
+
+---
+
+```{python}
+#| label: setup
+#| include: false
+
+# Libraries for data handling and charts
+import pandas as pd
+import numpy as np
+import plotly.express as px
+import plotly.graph_objects as go
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# Load the Mobility Report Card data (one row per college)
+mrc1 = pd.read_csv("mrc_table1.csv")
+mrc2 = pd.read_csv("mrc_table2.csv")
+```
+
+# Overview of Data
+Our dataset is students’ family income and how it influences their future income and economic mobility.
+
+**Dataset:** Preferred Estimates of Access and Mobility Rates by College - Mobility Report Cards: Income Segregation and Intergenerational Mobility Across Colleges in the United States
+
+**General context:** This data set explores geographic region, family income (low and high), student income (low and high), and relationships between these variables. It provides insight into how these variables may be impacted by personal factors.
+
+**Stata Variable Name Description**
+
+**Super_opeid**: Institution OPEID / Cluster ID when combining multiple OPEIDs:
+-99 = late goers (attended college between 23-28)
+-9 = Never attended college up to and including 2013
+-1 = attending a college with insufficient data
+>0 = specific colleges
+
+**Name**: Name of college (or college group)
+
+**Czname**: Commuting zone (analogous to metro area) in which college is located
+
+**state**: State in which college is located
+
+**par_median**: Median parent household income
+
+**k_median**: Median child individual earnings in 2014 (rounded to the nearest $100)
+
+**par_q1**: Fraction of parents in the Bottom 20% of the income distribution
+
+**par_top1pc**: Fraction of parents in the Top 1% of the income distribution
+
+**kq5_cond_parq1**: Percent of children who reach the Top 20% of the income distribution among
+children with parents in the Bottom 20% of the income distribution
+
+**ktop1pc_cond_parq1**: Percent of children who reach the Top 1% of the income distribution among
+children with parents in the Bottom 20% of the income distribution
+
+**mr_kq5_pq1**: Mobility Rate: Percent of students who have parents in the Bottom 20% of the
+income distribution and reach the Top 20% of the income distribution
+
+**mr_ktop1_pq1**: Upper-Tail Mobility Rate: Percent of students who have parents in the Bottom
+20% of the income distribution and reach the Top 1% of the income
+distribution
+
+**change_parq1**: Change in % of Parents from the Bottom 20% of the income distribution
+between the 1980 and 1991 cohorts
+
+**change_parq2**: Change in % of Parents from the Bottom 40% of the income distribution
+between the 1980 and 1991 cohorts
+
+**count**: Average number of children per cohort
+
+
+# Income and Mobility Across US Colleges
+
+## Row {height=68%}
+
+### Column {width=25%}
+
+::: {.card title="How does students’ family income background relate to upward economic mobility across US colleges? (mrc_table1)"}
+How does the percentage of students from families in the bottom 20% of the income distribution relate to the percentage of those students who reach the top 20% as adults? 
+
+Is there a positive or negative correlation between the proportion of students from low-income families (par_q1) and the proportion of those students who reach the top 20% of the income distribution (kq5_cond_parq1)?
+
+What is the average upward mobility rate among low-income students at colleges with different levels of low-income enrollment? (Mean kq5_cond_parq1 for groups of colleges categorized by par_q1)
+
+Which colleges have unusually high or low rates of upward economic mobility compared to other colleges with similar median parental incomes?
+:::
+
+### Column {width=75%}
+
+```{python}
+# Question 1 uses mrc_table1
+# Keep only real colleges (super_opeid > 0 drops the "never attended",
+# "late goers" and "insufficient data" groups) with both values
+plot_df = mrc1[mrc1["super_opeid"] > 0].dropna(subset=["par_q1", "kq5_cond_parq1"])
+x = plot_df["par_q1"].to_numpy()
+y = plot_df["kq5_cond_parq1"].to_numpy()
+r = np.corrcoef(x, y)[0, 1]
+
+# Trend line, and outliers = colleges more than 2 SD away from it
+slope, intercept = np.polyfit(x, y, 1)
+resid = y - (intercept + slope * x)
+plot_df = plot_df.assign(z=(resid - resid.mean()) / resid.std())
+outliers = plot_df[plot_df["z"].abs() > 2]
+above = outliers[outliers["z"] > 0]
+below = outliers[outliers["z"] < 0]
+
+# --- Hexbin: Plotly has no hexbin, so compute the hexagons by hand ---
+# Work in 0-1 units on each axis so hexagons look regular on screen
+x0, x1 = 0, x.max() * 1.02
+y0, y1 = 0, y.max() * 1.02
+xn, yn = (x - x0) / (x1 - x0), (y - y0) / (y1 - y0)
+w = 1 / 30                      # hex width (30 hexes across)
+h = w * np.sqrt(3)              # row spacing between same-lattice rows
+# Two offset lattices; each point goes to the nearer center
+ca = np.stack([np.round(xn / w) * w, np.round(yn / h) * h], axis=1)
+cb = np.stack([(np.floor(xn / w) + 0.5) * w, (np.floor(yn / h) + 0.5) * h], axis=1)
+pts = np.stack([xn, yn], axis=1)
+use_a = ((pts - ca) ** 2).sum(1) <= ((pts - cb) ** 2).sum(1)
+centers = np.where(use_a[:, None], ca, cb).round(6)
+hex_counts = (pd.DataFrame(centers, columns=["cx", "cy"])
+                .value_counts().rename("n").reset_index())
+
+# Hexagon outline (pointy-top) around each center, back in data units
+rad = w / np.sqrt(3)
+ang = np.deg2rad(np.arange(30, 390, 60))
+def hex_xy(cx, cy):
+    hx = (cx + rad * np.cos(ang)) * (x1 - x0) + x0
+    hy = (cy + rad * np.sin(ang)) * (y1 - y0) + y0
+    return list(hx) + [None], list(hy) + [None]
+
+# Group hexes into count bands; one filled trace per band
+bands = [(1, 1, "1"), (2, 3, "2–3"), (4, 7, "4–7"),
+         (8, 15, "8–15"), (16, 31, "16–31"), (32, 10**6, "32+")]
+blues = ["#dbe9f6", "#bad6eb", "#89bedc", "#539ecd", "#2b7bba", "#0b559f"]
+
+fig = go.Figure()
+for (lo, hi, label), color in zip(bands, blues):
+    sub = hex_counts[hex_counts["n"].between(lo, hi)]
+    if sub.empty:
+        continue
+    hx, hy = [], []
+    for cx, cy in zip(sub["cx"], sub["cy"]):
+        a, b = hex_xy(cx, cy)
+        hx += a
+        hy += b
+    _ = fig.add_trace(go.Scatter(
+        x=hx, y=hy, mode="lines", fill="toself", fillcolor=color,
+        line=dict(color="white", width=0.5), hoverinfo="skip",
+        name=label, legendgroup="hex",
+        legendgrouptitle_text="Colleges per hexagon",
+    ))
+
+# Invisible markers at hex centers so hovering a hexagon shows its count
+_ = fig.add_trace(go.Scatter(
+    x=hex_counts["cx"] * (x1 - x0) + x0,
+    y=hex_counts["cy"] * (y1 - y0) + y0,
+    mode="markers", marker=dict(size=12, opacity=0),
+    customdata=hex_counts["n"], showlegend=False,
+    hovertemplate="%{customdata} colleges<extra></extra>",
+))
+
+# Trend line
+xs = np.array([x0, x1])
+_ = fig.add_trace(go.Scatter(
+    x=xs, y=intercept + slope * xs, mode="lines",
+    line=dict(color="#333333", width=2, dash="dash"),
+    name=f"Linear trend (r = {r:.2f})", hoverinfo="skip",
+))
+
+# Outlier colleges as individual points, with name on hover
+hover = ("<b>%{customdata[0]}</b> (%{customdata[1]})<br>"
+         "From bottom 20%: %{x:.1f}%<br>"
+         "Reached top 20%: %{y:.1f}%<br>"
+         "%{customdata[2]:+.1f} SD from trend<extra></extra>")
+for df_, color, label in [(above, "#D55E00", "Far above trend (> 2 SD)"),
+                          (below, "#7B3294", "Far below trend (< −2 SD)")]:
+    _ = fig.add_trace(go.Scatter(
+        x=df_["par_q1"], y=df_["kq5_cond_parq1"], mode="markers",
+        marker=dict(color=color, size=7, line=dict(color="white", width=0.8)),
+        customdata=df_[["name", "state", "z"]], hovertemplate=hover,
+        name=label,
+    ))
+
+# Label the five biggest positive outliers. Their points sit close together,
+# so the labels go in a stacked column in the empty space to the right,
+# in the same top-to-bottom order as the points so leader lines don't cross
+top5 = above.nlargest(5, "z").sort_values("kq5_cond_parq1", ascending=False)
+label_x = x0 + (x1 - x0) * 0.25
+label_ys = y1 * 0.995 -np.arange(len(top5)) * y1 * 0.065
+for (_, row), ly in zip(top5.iterrows(), label_ys):
+    _ = fig.add_annotation(
+        x=row["par_q1"], y=row["kq5_cond_parq1"], text=row["name"],
+        showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="#888",
+        axref="x", ayref="y", ax=label_x, ay=ly,
+        xanchor="left", yanchor="middle", font=dict(size=11),
+        bgcolor="rgba(255,255,255,0.8)",
+    )
+
+_ = fig.update_layout(
+    title=f"Low-income access vs. upward mobility across US colleges (r = {r:.2f})",
+    xaxis=dict(title="% of students from bottom 20% income families (par_q1)",
+               range=[x0, x1], zeroline=False),
+    # Two-line title so it fits the chart's height instead of being cut off
+    yaxis=dict(title="% of bottom-20% students<br>reaching top 20% (kq5_cond_parq1)",
+               range=[y0, y1], zeroline=False, automargin=True),
+    plot_bgcolor="white",
+    legend=dict(groupclick="toggleitem"),
+    autosize=True,
+    margin=dict(l=90, r=20, t=60, b=60),
+)
+fig
+```
+## Row {height=32%}
+
+::: {.card title="Key insights"}
+- **Negative relationship (r = −0.51).** Colleges that enroll more students from bottom-20% families tend to see a smaller share of those students reach the top 20%. On average, each extra percentage point of low-income enrollment goes with about 0.8 points lower success.
+- **The more low-income students a college enrolls, the fewer of them reach the top 20%.** At colleges where 5% or fewer students come from low-income families, about **1 in 3** (35%) of those students reach the top 20%. At colleges where more than 30% come from low-income families, it's fewer than **1 in 10** (9%).
+- **Unusually high mobility:** 112 colleges sit more than 2 SD above the trend, led by Saint Louis College of Pharmacy (92%), MCPHS University (91%), Albany College of Pharmacy (85%), California Maritime Academy (85%) and Rose-Hulman (78%), mostly pharmacy, engineering and maritime schools. The same colleges also stand out against colleges with similar median parental income.
+- **Unusually low mobility:** only 7 colleges fall more than 2 SD below the trend, such as Landmark College and McNally Smith College of Music, where almost no low-income students reached the top 20%.
+:::
+
+# Access and Success Across the US {scrolling="true"}
+
+## Row {height=650px}
+
+### Column {width=22%}
+
+::: {.card title="How do patterns of access and upward economic mobility vary across different states of the United States? (mrc_table2)"}
+
+How do mean access (par_q1), success (kq5_cond_parq1), and mobility rate (mr_kq5_pq1) differ across the 50 states?
+
+Which states have the highest and lowest average mobility rate (mr_kq5_pq1)?
+
+What is the average percentage of students from low-income families (par_q1) and the average success rate (kq5_cond_parq1) within each state?
+
+Do differences between states remain after accounting for college type (public, private nonprofit, for-profit) or median parental income?
+:::
+
+### Column {width=78%}
+
+```{python}
+# Question 2 uses mrc_table2, which has a state column for each college
+region_labels = {1: "Northeast", 2: "Midwest", 3: "South", 4: "West"}
+q2_df = mrc2.assign(region=mrc2["region"].map(region_labels))
+# mrc_table2 stores these as fractions (e.g. 0.12); convert them to percents
+# so they read naturally and aren't flattened by rounding
+vars_ = ["par_q1", "kq5_cond_parq1", "mr_kq5_pq1"]
+q2_df[vars_] = q2_df[vars_] * 100
+
+# Average access, success and mobility rate for each state
+state_means = (
+    q2_df.dropna(subset=vars_ + ["state"])
+       .groupby(["state", "region"])
+       .agg(colleges=("name", "size"),
+            par_q1=("par_q1", "mean"),
+            kq5_cond_parq1=("kq5_cond_parq1", "mean"),
+            mr_kq5_pq1=("mr_kq5_pq1", "mean"))
+       .round(2)
+       .reset_index()
+       .sort_values("mr_kq5_pq1", ascending=False)
+)
+
+fig = px.choropleth(
+    state_means,
+    locations="state",
+    locationmode="USA-states",
+    scope="usa",
+    color="mr_kq5_pq1",
+    color_continuous_scale="Blues",
+    hover_name="state",
+    hover_data={"state": False, "region": True, "colleges": True,
+                "par_q1": ":.2f", "kq5_cond_parq1": ":.2f",
+                "mr_kq5_pq1": ":.2f"},
+    labels={"region": "Region",
+            "colleges": "Colleges",
+            "par_q1": "Parents in bottom 20% (%)",
+            "kq5_cond_parq1": "Bottom-20% children reaching top 20% (%)",
+            "mr_kq5_pq1": "Mobility rate (%)"},
+    title="Average mobility rate (mr_kq5_pq1) by US state",
+)
+_ = fig.update_layout(autosize=True, margin=dict(l=10, r=10, t=50, b=10),
+                      coloraxis_colorbar=dict(title="Mobility<br>rate (%)"))
+fig
+```
+
+## Row {height=500px}
+
+```{python}
+#| title: State averages (sorted by mobility rate)
+# Table with plain-language column names (from the Overview of Data tab)
+(state_means
+    .rename(columns={
+        "state": "State",
+        "region": "Region",
+        "colleges": "Number of colleges",
+        "par_q1": "Parents in the bottom 20% of the income distribution",
+        "kq5_cond_parq1": "Children from bottom-20% families who reach the top 20%",
+        "mr_kq5_pq1": "Mobility rate: students from the bottom 20% who reach the top 20%",
+    })
+    .style.hide(axis="index")
+    .format("{:.2f}%", subset=[
+        "Parents in the bottom 20% of the income distribution",
+        "Children from bottom-20% families who reach the top 20%",
+        "Mobility rate: students from the bottom 20% who reach the top 20%",
+    ]))
+```
+
+
+## Row {height=360px}
+
+::: {.card title="Key insights"}
+- **States differ widely.** The average share of parents in the bottom 20% ranges from 5.7% (Minnesota) to 23.0% (Mississippi); the share of those students reaching the top 20% ranges from 11.1% (Arkansas) to 33.5% (Washington, D.C.).
+- **Highest mobility rate:** New York (3.21%), Texas (2.78%), Louisiana (2.77%), California (2.75%). **Lowest:** Utah (0.91%), Ohio (0.99%), Minnesota (1.02%), Indiana (1.03%).
+- **Access and success pull in opposite directions.** States with more low-income students tend to have lower success rates (r = −0.54) but higher mobility rates (r = 0.57), because the mobility rate combines both, and high access drives it. Mississippi and Arkansas have some of the highest access but the lowest success.
+- **Differences mostly remain after controls.** In a quick check not shown in the charts, adjusting for college type and median parental income barely changes the state ranking (rank correlation 0.91): New York, California, New Jersey and Texas still lead; Ohio, North Carolina, Utah and Wisconsin still trail.
+- *State figures are averages across each state's colleges; states with few colleges (e.g. D.C. with 7) are less reliable.*
+:::
+
+# Access and Mobility Across College Types
+
+## Row {height=25%}
+
+::: {.card title="How do access and upward mobility differ across types of colleges? (mrc_table1, mrc_table2)"}
+How do upward mobility rates differ between public, private nonprofit, and for-profit colleges?
+
+How does access to higher education for students from low-income families differ between public, private nonprofit, and for-profit colleges?
+
+What is the average percentage of students from families in the bottom 20% of the income distribution at each college type? (mean par_q1 grouped by type)
+
+Are there colleges within each college type that have unusually high or low percentages of students from low-income families? (outliers in par_q1 within each type)
+:::
+
+## Row {height=50%}
+
+### Column {width=70%}
+
+```{python}
+#| title: "Access for low-income students by college type (click a type, then a level, to see its colleges)"
+# Question 3 uses both tables: measures from mrc_table1,
+# college type and level from mrc_table2 (matched on super_opeid)
+type_labels = {1: "Public", 2: "Private nonprofit", 3: "For-profit"}
+level_labels = {1: "Four-year", 2: "Two-year", 3: "Less than two-year"}
+q3_df = mrc1.merge(mrc2[["super_opeid", "type", "iclevel"]],
+                   on="super_opeid", how="left")
+q3_df["type"] = q3_df["type"].map(type_labels)
+q3_df["level"] = q3_df["iclevel"].map(level_labels)
+q3_df = q3_df.dropna(subset=["type", "level", "par_q1"])
+
+type_means = (
+    q3_df.groupby("type", as_index=False)["par_q1"].mean()
+       .round(2)
+       .sort_values("par_q1", ascending=False)
+)
+
+# --- Hierarchy: All colleges -> college type -> college level -> college ---
+# Every college counts once, so a tile's area = number of colleges and a
+# parent's colour = the plain mean par_q1 of its colleges (matches the table)
+ids, labels, parents, values, colors, custom = [], [], [], [], [], []
+
+def add_node(id_, label, parent, n, par, kq5):
+    ids.append(id_); labels.append(label); parents.append(parent)
+    values.append(n); colors.append(par); custom.append([n, par, kq5])
+
+add_node("all", "All colleges", "", len(q3_df),
+         q3_df["par_q1"].mean(), q3_df["kq5_cond_parq1"].mean())
+for t, d in q3_df.groupby("type"):
+    add_node(t, t, "all", len(d), d["par_q1"].mean(), d["kq5_cond_parq1"].mean())
+for (t, lv), d in q3_df.groupby(["type", "level"]):
+    add_node(f"{t}/{lv}", lv, t, len(d),
+             d["par_q1"].mean(), d["kq5_cond_parq1"].mean())
+for row in q3_df.itertuples():
+    add_node(f"{row.type}/{row.level}/{row.super_opeid}", row.name,
+             f"{row.type}/{row.level}", 1, row.par_q1, row.kq5_cond_parq1)
+
+hover = ("<b>%{label}</b><br>"
+         "Colleges: %{customdata[0]:,}<br>"
+         "From bottom 20% families: %{customdata[1]:.1f}%<br>"
+         "Of those, reached top 20%: %{customdata[2]:.1f}%"
+         "<extra></extra>")
+
+fig = go.Figure(go.Treemap(
+    ids=ids, labels=labels, parents=parents, values=values,
+    branchvalues="total",
+    maxdepth=2,                      # show one level at a time; click to drill in
+    customdata=custom,
+    hovertemplate=hover,
+    texttemplate="<b>%{label}</b><br>%{customdata[1]:.1f}% from bottom 20%",
+    marker=dict(colors=colors, colorscale="Blues",
+                cmin=0, cmax=q3_df["par_q1"].quantile(0.98),
+                line=dict(color="white", width=1),
+                colorbar=dict(title="% from<br>bottom 20%", ticksuffix="%")),
+    pathbar=dict(visible=True),
+    tiling=dict(pad=2),
+))
+_ = fig.update_layout(autosize=True, margin=dict(l=10, r=10, t=30, b=10))
+fig
+```
+
+### Column {width=30%}
+
+```{python}
+#| title: Average par_q1 by college type
+type_means.rename(columns={"type": "College type",
+                           "par_q1": "Avg % bottom 20%"}) \
+          .style.hide(axis="index").format({"Avg % bottom 20%": "{:.2f}%"})
+```
+
+
+## Row {height=25%}
+
+::: {.card title="Key insights"}
+- **Mobility rate:** public colleges are slightly highest (1.92% of students are from the bottom 20% and reach the top 20%), with private nonprofit and for-profit colleges tied at 1.72%.
+- **Success differs much more than mobility:** 27.4% of low-income students at private nonprofits reach the top 20%, versus 15.8% at publics and 9.7% at for-profits.
+- **Access runs the other way:** on average 20.7% of students at for-profit colleges come from bottom-20% families, versus 14.5% at publics and 7.7% at private nonprofits. Within public colleges, two-year schools drive access (16.6% vs. 11.3% at four-year publics).
+- **Unusual colleges** (more than 1.5 × IQR above their type's middle 50%): 51 public colleges, such as South Texas College (52%) and UT Brownsville (47%), and 57 private nonprofits, such as United Talmudical Seminary (61%) and Boricua College (47%). No for-profit is an outlier, and no college is unusually low. The lowest are Washington and Lee (1.1%) and William & Mary (1.3%).
+:::
+
+# Income Distribution Across Colleges {scrolling="true"}
+
+## Row {height=600px}
+
+### Column {width=25%}
+
+::: {.card title="How does students’ possibility to make the top 20% of the income distribution given that their parents are in the lowest 20% of the income distribution vary by college?"}
+Are colleges with lower acceptance rates more helpful at moving students with low-income families into high income careers?
+
+Which colleges produce the most students with incomes in the top 20%? The top 1%?
+
+Which colleges accept the most students with a background in low family income? Is this in relation to a specific geographic region?
+
+Which colleges have the highest upper economic mobility rates?
+:::
+
+### Column {width=75% .tabset}
+
+```{python}
+#| title: Overall trend
+# Question 4 uses mrc_table2 (only table with selectivity tier_name)
+# Keep only real colleges (super_opeid > 0), as in Question 1
+box_df = mrc2[mrc2["super_opeid"] > 0].dropna(subset=["tier_name", "kq5_cond_parq1"])
+
+# Three groups of tiers, one detail tab each
+tier_groups = {
+    "Elite & highly selective": ["Ivy Plus",
+                                 "Other elite schools (public and private)",
+                                 "Highly selective private",
+                                 "Highly selective public"],
+    "Other four-year": ["Selective private", "Selective public",
+                        "Nonselective four-year private not-for-profit",
+                        "Nonselective four-year public",
+                        "Four-year for-profit"],
+    "Two-year & below": ["Two-year (public and private not-for-profit)",
+                         "Two-year for-profit",
+                         "Less than two-year schools of any type"],
+}
+group_of = {t: g for g, ts in tier_groups.items() for t in ts}
+group_colors = dict(zip(tier_groups, ["#0b559f", "#539ecd", "#a6a6a6"]))
+box_df = box_df.assign(group=box_df["tier_name"].map(group_of))
+
+# Shared settings so every tab is directly comparable
+overall_median = box_df["kq5_cond_parq1"].median()
+x_range = [0, box_df["kq5_cond_parq1"].max() * 1.03]
+x_title = "Share of bottom-20% students reaching top 20%"
+
+def add_overall_line(fig):
+    fig.add_vline(x=overall_median, line=dict(color="#333", width=1.5, dash="dash"),
+                  annotation_text=f"All colleges median ({overall_median:.0%})",
+                  annotation_position="top right", annotation_font_size=11)
+
+# Overview: one dot per tier at its median, line = middle 50% of colleges
+tier_stats = (box_df.groupby(["tier_name", "group"])["kq5_cond_parq1"]
+                    .describe()[["count", "25%", "50%", "75%"]]
+                    .reset_index()
+                    .sort_values("50%"))
+
+fig = go.Figure()
+for g, color in group_colors.items():
+    d = tier_stats[tier_stats["group"] == g]
+    _ = fig.add_trace(go.Scatter(
+        x=d["50%"], y=d["tier_name"], mode="markers", name=g,
+        marker=dict(color=color, size=11, line=dict(color="white", width=1)),
+        error_x=dict(type="data", symmetric=False,
+                     array=d["75%"] - d["50%"], arrayminus=d["50%"] - d["25%"],
+                     color=color, thickness=2, width=0),
+        customdata=d[["count", "25%", "75%"]],
+        hovertemplate=("<b>%{y}</b><br>Median: %{x:.1%}<br>"
+                       "Middle 50%: %{customdata[1]:.1%} – %{customdata[2]:.1%}<br>"
+                       "Colleges: %{customdata[0]:.0f}<extra></extra>"),
+    ))
+add_overall_line(fig)
+_ = fig.update_xaxes(title=x_title, tickformat=".0%", range=x_range)
+_ = fig.update_yaxes(title=None, categoryorder="array",
+                     categoryarray=tier_stats["tier_name"].tolist())
+_ = fig.update_layout(
+    autosize=True, plot_bgcolor="white", margin=dict(l=10, r=20, t=30, b=50),
+    legend=dict(title="Tier group", orientation="h", y=-0.2),
+)
+fig
+```
+
+```{python}
+#| include: false
+# Detail tabs: box plots for one group of tiers, same axis as the overview
+def tier_box(group):
+    d = box_df[box_df["group"] == group]
+    order = (d.groupby("tier_name")["kq5_cond_parq1"]
+              .median().sort_values(ascending=False).index.tolist())
+    fig = px.box(
+        d, x="kq5_cond_parq1", y="tier_name",
+        category_orders={"tier_name": order},
+        hover_name="name", points="outliers",
+        color_discrete_sequence=[group_colors[group]],
+        labels={"kq5_cond_parq1": x_title, "tier_name": "Selectivity tier"},
+    )
+    add_overall_line(fig)
+    fig.update_xaxes(tickformat=".0%", range=x_range)
+    # One combined hover box per tier, instead of a separate label for each
+    # statistic (which Plotly staggers into a hard-to-read diagonal)
+    fig.update_layout(autosize=True, plot_bgcolor="white",
+                      margin=dict(l=10, r=20, t=30, b=50),
+                      hovermode="y unified",
+                      hoverlabel=dict(bgcolor="white", font_size=12))
+    return fig
+```
+
+```{python}
+#| title: Elite & highly selective
+tier_box("Elite & highly selective")
+```
+
+```{python}
+#| title: Other four-year
+tier_box("Other four-year")
+```
+
+```{python}
+#| title: Two-year & below
+tier_box("Two-year & below")
+```
+
+## Row {height=480px}
+
+```{python}
+#| include: false
+# Top-10 bar charts: bars coloured by the same tier groups as the tabs above
+colleges = mrc2[mrc2["super_opeid"] > 0].assign(
+    group=lambda d: d["tier_name"].map(group_of))
+
+def top10_bar(col, axis_title):
+    d = colleges.nlargest(10, col).iloc[::-1]          # largest at the top
+    d = d.assign(label=d["name"] + " (" + d["state"] + ")")
+    fig = go.Figure()
+    for g, color in group_colors.items():
+        sub = d[d["group"] == g]
+        if sub.empty:
+            continue
+        fig.add_trace(go.Bar(
+            x=sub[col], y=sub["label"], orientation="h", name=g,
+            marker_color=color, text=sub[col], texttemplate="%{x:.1%}",
+            textposition="outside", cliponaxis=False,
+            customdata=sub["tier_name"],
+            hovertemplate="<b>%{y}</b><br>%{customdata}<br>"
+                          f"{axis_title}: " + "%{x:.1%}<extra></extra>",
+        ))
+    # Force every college name to show (Plotly skips labels when crowded)
+    fig.update_yaxes(categoryorder="array", categoryarray=d["label"].tolist(),
+                     title=None, tickmode="array", tickvals=d["label"].tolist(),
+                     tickfont_size=10, automargin=True)
+    fig.update_xaxes(title=axis_title, tickformat=".0%",
+                     range=[0, d[col].max() * 1.15])
+    fig.update_layout(autosize=True, plot_bgcolor="white", barmode="overlay",
+                      bargap=0.25,
+                      margin=dict(l=10, r=20, t=30, b=40),
+                      # Key above the chart so it can't collide with the x-axis title
+                      legend=dict(title="Tier group:", orientation="h",
+                                  x=0, xanchor="left", y=1.02, yanchor="bottom",
+                                  font_size=11))
+    return fig
+```
+
+```{python}
+#| title: Top 10 colleges — low-income students reaching the top 20%
+top10_bar("kq5_cond_parq1", "Reach top 20%")
+```
+
+```{python}
+#| title: Top 10 colleges — low-income students reaching the top 1%
+top10_bar("ktop1pc_cond_parq1", "Reach top 1%")
+```
+
+## Row {height=320px}
+
+::: {.card title="Key insights"}
+- **More selective colleges move more low-income students up.** The dataset has no acceptance rates, so selectivity tier stands in: the median share reaching the top 20% falls from 58% at Ivy Plus and 51% at other elite schools to 21–23% at selective colleges, 10% at two-year colleges and 5% at less-than-two-year schools. For the top 1% the gap is starker: 13.4% at Ivy Plus versus almost 0% at selective colleges.
+- **Top 20%:** Saint Louis College of Pharmacy (92%), MCPHS University (91%), Albany College of Pharmacy (85%) and California Maritime Academy (85%), all specialized, mostly nonselective schools. **Top 1%:** Claremont McKenna (28.8%), Rhodes (22.3%), Stanford (18.5%), Harvey Mudd (15.4%) and Caltech (15.0%), almost all elite.
+- **Most low-income students:** United Talmudical Seminary, NY (61%), South Texas College (52%), Franklin Career Institute, NY (50%) and UT Brownsville (47%). **Yes, it's regional:** 30 of the 50 colleges with the highest low-income share are in the South (which has 36% of all colleges), and New York and Texas alone account for 22 of them.
+- **Highest upper-tail mobility rate** (students from the bottom 20% who reach the top 1%, not charted above): Claremont McKenna (1.25%), MCPHS University (0.96%), Kiamichi Technology Center (0.80%), Huntingdon College (0.78%) and UC Berkeley (0.76%).
+:::
